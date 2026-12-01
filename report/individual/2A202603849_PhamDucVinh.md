@@ -13,13 +13,13 @@
 
 ## 2. Tóm tắt cách làm
 
-**S1:** Profile baseline trên Colab Tesla T4, thấy data wait (8.6 ms) chiếm gần nửa thời gian mỗi step. Lần lượt tối ưu: (1) uint8-pre — resize + normalize trước, chuyển lên GPU → giảm data wait từ 8.6 ms xuống 0.31 ms; (2) no-item — giữ loss trên GPU, bỏ `.item()` mỗi step; (3) thử amp fp16 — train chậm hơn 11%, bỏ; (4) infer-bs256 — tăng batch inference lên 256 → throughput 20,068 img/s (11× baseline). Export tag infer-bs256.
+**S1:** Profile baseline trên Colab Tesla T4, thấy data wait (8.6 ms) chiếm gần nửa thời gian mỗi step. Lần lượt tối ưu: (1) uint8-pre — resize + normalize trước, chuyển lên GPU → giảm data wait từ 8.6 ms xuống 0.31 ms; (2) no-item — giữ loss trên GPU, bỏ `.item()` mỗi step; (3) thử amp fp16 — train chậm hơn 11%, bỏ; (4) infer-bs256 — tăng batch inference lên 256 → 20,068 img/s (11× baseline); (5) cuda-graph — capture cả step train thành một CUDA graph → train 1,266 img/s (1.54×); (6) graph-amp — thêm fp16 và channels_last bên trong graph → train 2,323 img/s (2.83×), infer 22,369 img/s (12.35×). Export tag graph-amp.
 
 **S2:** Dự đoán trước (commit `1cba156`), rồi đo matrix 3 workload × 4 executor. Sửa `demo_spawn.py` cho đúng `__main__` guard. Viết `executors.py` (process dùng `ProcessPoolExecutor`, async dùng `Semaphore` + `gather`). Shard dùng `crc32` thay `hash()` cho ổn định. Policy queue-based scale giữ p95 wait 2 s so với 152 s của CPU policy. Fit Amdahl cho w1 processes: s ≈ 0.34.
 
 **S3:** Thiết kế hệ thống phân loại kiện hàng LogiX-VN, scale từ 6 lên 600 dây chuyền (2,400 img/s peak). Ba tầng: ingest-preprocess (CPU, 15 pod peak), classifier-gpu (T4, 2 pod peak), diverter-writer (IO/async, 5 pod peak). Scale bằng KEDA theo queue depth + cron pre-warm.
 
-**Checkpoint:** 14/14 hoàn thành. Grader tự chấm 65/67 điểm script (mất 2 điểm vì train speed-up chỉ 1.41× < 1.8×). 33 điểm TA chấm tay chưa có.
+**Checkpoint:** 14/14 hoàn thành. Grader tự chấm 67/67 điểm script. 33 điểm TA chấm tay chưa có.
 
 ## 3. Kết quả và bằng chứng
 
@@ -32,14 +32,16 @@ Xem [STACK.md](../../submission/s1/STACK.md), [OPTIMISE.md](../../submission/s1/
 | baseline | `a9f4b15` | 821 | 1,811 | — |
 | uint8-pre | `2f182b6` | 1,089 (+33%) | 4,069 | Pre-resize, normalize trên GPU |
 | no-item | `2bf922d` | 1,158 (+41%) | 2,201 | Bỏ `.item()`, giữ loss trên GPU |
-| amp | `654a93d` | 1,033 (−11%) | 4,027 | fp16 autocast — **bỏ vì chậm hơn** |
-| **infer-bs256** (export) | `35d98d4` | 1,021 | **20,068** (11×) | Tăng batch inference lên 256 |
+| amp | `654a93d` | 1,033 (−11%) | 4,027 | fp16 autocast, chưa có graph — **chậm hơn** |
+| infer-bs256 | `35d98d4` | 1,021 | 20,068 (11×) | Tăng batch inference lên 256 |
+| cuda-graph | `5d27574` | 1,266 (1.54×) | 21,840 | Capture step train fp32 thành CUDA graph |
+| **graph-amp** (export) | `308a430` | **2,323 (2.83×)** | **22,369 (12.35×)** | fp16 + channels_last trong graph, loss scale tĩnh |
 
 Profile data wait / compute (ms): baseline 8.6 / 23.2 → uint8-pre 0.31 / 17.1. Nghĩa là data pipeline là bottleneck chính ở baseline.
 
-**Tại sao amp không giúp:** batch size 16 quá nhỏ, overhead chuyển đổi fp16 lớn hơn tiết kiệm tính toán. Trên T4 Tensor Core chỉ hiệu quả khi batch ≥ 64.
+**Tại sao amp không giúp lúc đầu, rồi giúp sau khi có graph:** ở batch 16 step train mất ~13 ms trong khi phép tính chỉ vài ms, nên GPU chủ yếu chờ CPU gọi kernel (launch-bound) và amp còn thêm kernel ép kiểu. CUDA graph một mình chỉ nâng train lên 1.54×; thêm fp16 + channels_last trong graph mới lên 2.83×. Đây là suy luận từ các lần đo, tôi chưa tách riêng từng yếu tố.
 
-**Train speed-up thực tế:** 1,158 / 821 = 1.41×, chưa đạt ngưỡng 1.8× (mất 2 điểm script). Muốn cải thiện cần thay data loader hoặc tăng batch size, nhưng lab giới hạn loss guard.
+**Train speed-up:** 2,323 / 821 = 2.83× (ngưỡng 1.8×), loss tail 1.863 (ngưỡng 2.198). Rủi ro: loss scale tĩnh 128 không có kiểm tra tràn số.
 
 ### S2 — Cụm worker
 
@@ -96,8 +98,8 @@ Tám câu hỏi được trả lời trong [DESIGN.md](../../submission/s3/DESIG
 - Nếu cold_s tăng lên 40 s (grader hidden seed), policy vẫn giữ `hold = max(DECIDE_EVERY, cold_s)` nên không scale down quá sớm.
 
 **3. Chọn batch 256 cho inference, giữ batch 16 cho train:**
-- Inference không cần backward pass, GPU memory đủ cho batch lớn → throughput tăng 11× (20,068 vs 1,811 img/s).
-- Train ở batch 16 vì lab có loss guard: tăng batch thay đổi learning dynamic, có thể fail agreement check.
+- Inference không cần backward pass, GPU memory đủ cho batch lớn → throughput tăng 11× (20,068 vs 1,811 img/s; tag graph-amp cuối cùng đạt 22,369).
+- Train giữ batch 16 và lr 0.05: tăng batch làm số step giảm nên loss tail có thể vượt ngưỡng 1.15× baseline; tăng tốc train bằng CUDA graph + fp16 thì không đổi dynamics (loss tail 1.863 so với 1.911).
 
 **4. 4 process/pod cho ingest (không phải 8):**
 - S2 scale curve: S(4) = 2.21×, S(8) = 2.21× — thêm worker không nhanh hơn do phần serial 34% (Amdahl s = 0.34).
@@ -117,9 +119,9 @@ Tám câu hỏi được trả lời trong [DESIGN.md](../../submission/s3/DESIG
 - Dấu hiệu: chạy shard 2 lần cho kết quả khác nhau (PYTHONHASHSEED random mỗi lần).
 - Xử lý: dùng `zlib.crc32` — deterministic, không phụ thuộc seed. Commit `70838b5`.
 
-**4. AMP chậm hơn ở batch 16:**
-- Dấu hiệu: train 1,033 img/s với amp vs 1,089 img/s không amp (−11%).
-- Xử lý: ghi nhận trong OPTIMISE.md là thay đổi không hiệu quả, không dùng cho export. Commit `654a93d`.
+**4. AMP chậm hơn ở batch 16, và lỗi capture CUDA graph:**
+- Dấu hiệu: train 1,033 img/s với amp vs 1,158 img/s không amp (−11%). Sau đó capture graph báo `AccumulateGrad has a stale reference to the default stream`.
+- Xử lý: ghi nhận amp là không hiệu quả khi chưa có graph (commit `654a93d`); `del loss` sau mỗi step chạy thường (`5d27574`); rồi bật lại fp16 + channels_last trong graph, thay `GradScaler` bằng loss scale tĩnh vì `GradScaler` đồng bộ với CPU nên không capture được (`308a430`). Chạy lại: 2,323 img/s, loss tail 1.863.
 
 **5. UnicodeEncodeError trên Windows console (cp1252):**
 - Dấu hiệu: in tiếng Việt trong `python -c` gây crash.
@@ -127,30 +129,34 @@ Tám câu hỏi được trả lời trong [DESIGN.md](../../submission/s3/DESIG
 
 ## 6. Tự đánh giá
 
-### Điểm script (tự chấm qua grader): 65/67
+### Điểm script (tự chấm qua `python run.py grade`): 67/67
 
-| Checkpoint | Điểm | Ghi chú |
+| Mục | Điểm | Ghi chú |
 |---|---|---|
-| CP1: env + local | 2/2 | Colab T4 + laptop Windows |
-| S1: baseline | 4/4 | 821 train, 1,811 infer img/s |
-| S1: profile | 4/4 | data wait 8.6 ms, compute 23.2 ms |
-| S1: train speed-up | **2/4** | 1.41× < 1.8× floor |
-| S1: infer speed-up | 4/4 | 11.08× > 4× floor |
-| S1: docs | 4/4 | STACK.md + OPTIMISE.md |
-| S2: predictions first | 2/2 | Commit `1cba156` trước matrix |
-| S2: matrix | 8/8 | 3 workload × 4 executor |
-| S2: spawn + shard | 4/4 | Guard, crc32, 0 dup/miss |
-| S2: autoscale | 4/4 | Queue p95 2 s vs CPU p95 152 s |
-| S2: findings | 5/5 | Amdahl s=0.34, policy so sánh |
-| S3: design + manifests | 22/22 | 8 câu hỏi, 3 manifest |
+| s1.baseline valid on a GPU | 3/3 | Colab Tesla T4 |
+| s1.≥3 optimised runs | 6/6 | agreement ≥ 0.98 |
+| s1.infer speed-up | 8/8 | 12.35× (ngưỡng 3.0×) |
+| s1.train speed-up | 4/4 | 2.83× (ngưỡng 1.8×), loss tail 1.863 |
+| s1.timings consistent + s1.json | 2/2 + 2/2 | |
+| s2.predictions saved before measuring | 3/3 | commit `1cba156` |
+| s2.matrix 12/12 | 6/6 | |
+| s2.demo_spawn | 3/3 | |
+| s2.shard exactly once + imbalance | 4/4 + 3/3 | 1.02× |
+| s2.queue policy cost | 8/8 | ×0.83, ×0.84, ×0.43, ×0.86, ×0.75, ×0.84 |
+| s2.w1 scaling curve | 3/3 | |
+| s3.consistency checks | 12/12 | 22/22 checks |
+
+Các ngưỡng GPU này là provisional, grader tự ghi chưa calibrate.
 
 ### Điểm TA chấm tay: chưa có (33 điểm)
 
 Phần TA chấm bao gồm: chất lượng giải thích trong STACK.md, OPTIMISE.md, FINDINGS.md, DESIGN.md, và vấn đáp.
 
-### Mục chưa đạt
+### Mục chưa đạt / giới hạn bằng chứng
 
-- **Train speed-up S1:** chỉ 1.41×. Cần tối ưu thêm (thay data loader, pre-fetch, hoặc tìm cách tăng batch mà không vi phạm loss guard) và chạy lại trên Colab.
+- Điểm script không còn mục thiếu, nhưng 33 điểm TA chưa có.
+- `results/s2/*_sim.json` được chạy khi `T_cold` trong s1.json còn là 0.19 s; sau khi export lại tag graph-amp giá trị này là 0.32 s. Tôi chưa chạy lại các mô phỏng S2.
+- Số liệu cuda-graph (1,266 img/s) lấy từ log Colab, không có file `bench_cuda-graph.json` trong repo.
 
 ### Công cụ AI đã sử dụng
 - **Claude** 
