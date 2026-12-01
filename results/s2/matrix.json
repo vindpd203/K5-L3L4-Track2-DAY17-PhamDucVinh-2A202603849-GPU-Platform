@@ -1,0 +1,39 @@
+{
+  "n": 8,
+  "seconds": {
+    "w1/sequential": 2.951833100000158,
+    "w1/threads": 3.1777457999999115,
+    "w1/processes": 1.5575917999999547,
+    "w1/async": 2.931438400000161,
+    "w2/sequential": 5.328495900000007,
+    "w2/threads": 1.170983299999989,
+    "w2/processes": 1.779366500000151,
+    "w2/async": 5.450773199999958,
+    "w3/sequential": 7.197873899999877,
+    "w3/threads": 0.9187445000000025,
+    "w3/processes": 1.4258259000000635,
+    "w3/async": 0.9136189000000741
+  },
+  "time": 1796142480.0041916,
+  "fingerprint": {
+    "python": "3.13.12",
+    "os": "Windows 10",
+    "machine": "AMD64",
+    "cpu_count": 12,
+    "node_hash": "cf1c7a91ba45",
+    "time": 1796142480.1924326,
+    "nvidia_smi": {
+      "name": "Quadro P1000",
+      "driver": "582.78",
+      "memory": "4096 MiB",
+      "uuid_hash": "5a3deaa527fb"
+    },
+    "torch": "2.11.0+cpu",
+    "torch_cuda": null,
+    "torch_hip": null,
+    "cuda_available": false,
+    "mps_available": false
+  },
+  "predictions_sha": "1c78afe119a5574e",
+  "predictions_mtime": 1796142425.5031207
+}
