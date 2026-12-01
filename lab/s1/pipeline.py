@@ -114,6 +114,7 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
             loss.backward()
             opt.step()
             losses.append(loss.detach())
+            del loss  # a live loss keeps its autograd graph, whose nodes hold the default stream and break the capture
         if step % 100 == 0:
             print(f"  step {step:4d}  loss {torch.stack(losses[-100:]).mean().item():.3f}")
     return torch.stack(losses).float().cpu().tolist()
