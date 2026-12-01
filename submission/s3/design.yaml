@@ -25,7 +25,7 @@ tiers:
     kind: Deployment
     bound: gpu
     load_share: 1.0
-    per_replica_rps: 4000     # S1 amp run at batch 16: 4,027 img/s with p95 3.9 ms (batch 256 gives 20,068 but needs ~107 ms to fill)
+    per_replica_rps: 4000     # S1 amp run at batch 16: 4,027 img/s with p95 3.9 ms (batch 256 gives 22,369 but needs ~107 ms to fill)
     target_util: 0.5
     replicas_peak: 2          # ceil(2400 / (4000 * 0.5)) = ceil(1.2)
     replicas_min: 1
@@ -48,7 +48,7 @@ tiers:
     scale_signal: concurrency
     gpu: {type: none, per_replica: 0, sharing: none}
 evidence:
-  from_s1: {X_gpu_img_s: 20068.039483837285, T_cold_s: 0.19020420699962415}
+  from_s1: {X_gpu_img_s: 22368.977877979552, T_cold_s: 0.31762734800031467}
   from_s2: {queue_policy_p95_wait_s: 2, cpu_policy_p95_wait_s: 152}
 cost:
   gpu_hour_usd: 0.53            # assumption: on-demand n1 VM + 1x T4 list price

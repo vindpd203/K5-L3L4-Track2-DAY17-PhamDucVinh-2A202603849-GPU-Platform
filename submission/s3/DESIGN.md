@@ -24,7 +24,7 @@ Camera chụp mỗi kiện trên băng chuyền. Ảnh được resize về 64×
 | Bước | Loại | Bằng chứng |
 |---|---|---|
 | Decode JPEG + resize | **CPU-bound, Python giữ GIL** | S1 baseline: chờ dữ liệu 8.6 ms/step, chiếm 27% step (profile baseline). S2: W1 threads chỉ 0.93×, tức thêm thread vô ích; processes bão hòa ở S(4) = S(8) = 2.21 |
-| Phân loại ResNet-18 | GPU-bound | S1: 4,027 ảnh/s ở batch 16 (amp), 20,068 ảnh/s ở batch 256 (`X_gpu_img_s` trong s1.json) |
+| Phân loại ResNet-18 | GPU-bound | S1: 4,027 ảnh/s ở batch 16 (amp), 22,369 ảnh/s ở batch 256 (`X_gpu_img_s` trong s1.json) |
 | Ghi PLC/DB | IO-bound | S2: W3 async 7.88×, threads 7.83×, processes chỉ 5.05× |
 
 Hệ quả rút ra:
@@ -45,14 +45,14 @@ Hệ quả rút ra:
 Nguồn của X:
 - **ingest:** giả định decode JPEG ~8 ms/ảnh, tức 125 ảnh/s mỗi process. Nhân với S(4) = 2.21 đo ở S2 ra 276 ảnh/s mỗi pod 4 process.
 - **classifier:** dùng số của S1 tag `amp`, batch 16: 4,027 ảnh/s, p95 3.9 ms.
-  - Không dùng batch 256 (20,068 ảnh/s), vì muốn gom đủ 256 ảnh phải đợi 256/2400 = 107 ms lúc peak và 960 ms lúc vắng. Mức đó phá SLO 200 ms.
+  - Không dùng batch 256 (22,369 ảnh/s), vì muốn gom đủ 256 ảnh phải đợi 256/2400 = 107 ms lúc peak và 960 ms lúc vắng. Mức đó phá SLO 200 ms.
   - Chọn batch động tối đa 16, chờ tối đa 4 ms.
   - Để ρ = 0.5 vì X đo trong bench không tính overhead mạng và hàng đợi.
 - **writer:** 64 request đồng thời, mỗi request ~60 ms (giống W3), ra khoảng 1,067/s. Lấy 800 cho an toàn.
 
 **Ngân sách độ trễ:** 20 + 10 + 60 = 90 ms trên đường đi, còn lại 110 ms cho chờ hàng đợi và mạng, vẫn trong SLO 200 ms.
 
-**Headroom `λ·T_cold`:** GPU pod mới mất khoảng 60 s mới Ready (không phải 0.19 s như `T_cold` ở S1; con số đó chỉ đo lúc model đã nằm sẵn trong process). Trong 60 s đó có 144,000 ảnh tới. Vì vậy:
+**Headroom `λ·T_cold`:** GPU pod mới mất khoảng 60 s mới Ready (không phải 0.32 s như `T_cold` ở S1; con số đó chỉ đo lúc model đã nằm sẵn trong process). Trong 60 s đó có 144,000 ảnh tới. Vì vậy:
 - Không thể đợi hàng đợi dài rồi mới scale GPU. Cần giữ `replicas_min` = 1 cả ngày.
 - Cron pre-warm lên 2 replica lúc 17:40, trước ca tối.
 - 1 replica lúc vắng đã thừa sức: 267 < 2,000 ảnh/s.
