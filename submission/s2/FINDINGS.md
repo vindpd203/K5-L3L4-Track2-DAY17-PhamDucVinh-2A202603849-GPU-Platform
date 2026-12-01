@@ -76,7 +76,7 @@ Môi trường mô phỏng: seed=1866, T_cold=0.19s, capacity=8 task/s/worker, 9
 **Policy CPU (HPA-style) không scale lên:**
 - W3 là IO-bound: worker chỉ tốn ~15% CPU mỗi giây, dù đang phục vụ ở công suất tối đa.
 - CPU metric không phản ánh hàng đợi đang tích lũy. Policy CPU nhìn thấy CPU = 15%, target = 60% → ratio = 0.25 → muốn giảm worker. Hàng đợi cứ dài ra mà không có tín hiệu để scale.
-- Kết quả: 0 lần scale trong 90s, hàng đợi tích đến ~1,800 task chờ → p95 wait = 152s.
+- Kết quả: 0 lần scale trong 90s, hàng đợi tích đến 1,264 task chờ (chỉ 1 worker suốt 90s) → p95 wait = 152s. Policy queue giữ hàng đợi tối đa 97 task với đỉnh 10 worker.
 
 **Policy Queue scale đúng lúc:**
 - Tính số worker cần từ: (tốc độ hàng đến + phần tồn đọng cần giải quyết) / capacity.
