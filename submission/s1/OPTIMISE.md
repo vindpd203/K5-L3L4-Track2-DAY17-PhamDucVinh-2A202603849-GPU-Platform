@@ -9,10 +9,14 @@ Môi trường: Colab, Tesla T4 (sm_75, 15360 MiB), 2 vCPU ([STACK.md](STACK.md)
 | baseline | `a9f4b15` | 821 (1.00×) | 1,811 (1.00×) | 3.48 / 4.04 | 0.19 | 1.911 | 1.000 |
 | uint8-pre | `2f182b6` | 1,089 (1.33×) | 4,069 (2.25×) | 3.41 / 4.21 | 0.16 | 1.881 | 1.000 |
 | no-item | `2bf922d` | 1,158 (1.41×) | 2,201 (nhiễu Colab) | 3.86 / 23.82 | 0.54 | 1.882 | 1.000 |
-| amp ❌ | `654a93d` | 1,033 (−11% vs no-item) | 4,027 | 3.50 / 3.92 | 0.26 | 1.857 | 0.999 |
-| **infer-bs256** ✅ export | `35d98d4` | 1,021 (1.24×) | **20,068 (11.08×)** | 9.13 / 9.89 | 0.19 | 1.857 | 0.999 |
+| amp (chưa có graph) ❌ | `654a93d` | 1,033 (−11% vs no-item) | 4,027 | 3.50 / 3.92 | 0.26 | 1.857 | 0.999 |
+| infer-bs256 | `35d98d4` | 1,021 (1.24×) | 20,068 (11.08×) | 9.13 / 9.89 | 0.19 | 1.857 | 0.999 |
+| cuda-graph (fp32) | `5d27574` | 1,266 (1.54×) | 21,840 (12.06×) | – | 0.4 | – | 1.000 |
+| **graph-amp** ✅ export | `308a430` | **2,323 (2.83×)** | **22,369 (12.35×)** | 8.35 / 8.87 | 0.32 | 1.863 | 0.9985 |
 
-Ngưỡng tự kiểm cho T4: infer ≥ 3.0× baseline (5,433), train ≥ 1.8× (1,478), loss tail ≤ 1.15 × 1.911 ≈ 2.198. Tag export đạt cả ba.
+Dòng cuda-graph lấy từ log chạy Colab (không còn file `bench_cuda-graph.json` trong repo), nên cột p50/p95 và loss tail để trống; các dòng còn lại có raw trong `results/s1/bench_<tag>.json`.
+
+Ngưỡng tự kiểm cho T4: infer ≥ 3.0× baseline (5,433), train ≥ 1.8× (1,478), loss tail ≤ 1.15 × 1.911 ≈ 2.198. Tag export (graph-amp) đạt cả ba: infer 12.35×, train 2.83×, loss tail 1.863.
 
 ## Baseline · đọc profile trước khi sửa
 
@@ -47,7 +51,7 @@ Config baseline: batch 16 cả train lẫn infer, `NUM_WORKERS=0`, fp32, PIL res
 - **Đổi gì:** `torch.autocast(float16)` + `GradScaler` cho train; `torch.autocast(float16)` cho `infer_step`.
 - **Số so với no-item:** train 1,158 → 1,033 img/s (**−11%**); infer 4,027 (tương đương uint8-pre, hồi phục từ nhiễu no-item); p50 3.86 → 3.50 ms, p95 23.82 → 3.92 ms. Profile compute 17.3 → 16.9 ms (giảm nhẹ 2%).
 - **Vì sao không giúp:** ở batch 16, mỗi kernel launch nhỏ (ít phép tính), chi phí cố định của autocast cast (fp32↔fp16), `GradScaler.scale/step/update`, và khởi tạo cuDNN fp16 plan lớn hơn phần tiết kiệm từ tensor core. Nói cách khác, pipeline đang bị **launch-bound** chứ không compute-bound — batch quá nhỏ để tensor core phát huy. Trên infer, mỗi batch 16 ảnh 64×64 chỉ cần ~3.5 ms, overhead autocast là noise. Nếu batch lớn hơn thì amp mới có lợi.
-- **Giữ lại amp** vì nó không hại (infer phục hồi, agreement 0.999, loss giảm nhẹ 1.882→1.857 do noise), và sẽ phát huy khi tăng batch ở bước sau.
+- **Kết luận lúc đó:** bỏ amp khỏi train, giữ autocast cho infer. Giả thuyết "launch-bound" ở trên được kiểm tra ở mục 5 và 6: nếu đúng thì bỏ chi phí launch phải làm amp có lợi.
 
 ## 4 · infer-bs256 — tăng batch inference lên 256
 
@@ -56,11 +60,25 @@ Config baseline: batch 16 cả train lẫn infer, `NUM_WORKERS=0`, fp32, PIL res
 - **Số trước → sau:** infer 4,027 → **20,068 img/s (11.08× baseline)**; p50 3.50 → 9.13 ms, p95 3.92 → 9.89 ms (batch lớn hơn thì mỗi batch chậm hơn, nhưng throughput cao hơn vì ít launch). Train 1,033 → 1,021 img/s (noise, không đổi code train). 2,000 ảnh chia 256 = 8 batch (batch cuối 208 ảnh).
 - **Cold start:** 0.19 s — gồm `model.to(device)`, `model.eval()`, và CUDA context init nếu chưa có. Trong production còn cần pull image, start container, load weights từ storage.
 
+## 5 · cuda-graph — replay cả step train bằng một CUDA graph
+
+- **Nút thắt:** sau no-item, step train mất ~13 ms trong khi phép tính của ResNet-18 ở 64×64, batch 16 chỉ cỡ vài ms; GPU chờ CPU gọi hàng trăm kernel nhỏ (launch-bound). Đây là suy luận từ FLOP và từ việc amp làm chậm đi, không phải số đo trực tiếp.
+- **Đổi gì:** chạy 3 step đầu như thường (khởi tạo cuDNN và momentum), rồi capture forward + backward + `SGD.step` vào một `torch.cuda.CUDAGraph` và replay cho các batch còn lại. Train vẫn fp32, batch 16, lr 0.05.
+- **Lỗi gặp:** capture lần đầu báo `AccumulateGrad has a stale reference to the default stream` vì biến `loss` của step chạy thường còn giữ đồ thị autograd; sửa bằng `del loss` (`5d27574`).
+- **Số trước → sau:** train 1,158 → 1,266 img/s (+9%, 1.54× baseline). Chỉ tăng ít, nghĩa là bỏ chi phí launch chưa đủ: step còn lại bị giới hạn bởi tính toán fp32 trên GPU.
+
+## 6 · graph-amp — fp16 + channels_last bên trong graph
+
+- **Giả thuyết:** mục 3 thất bại vì chi phí launch che mất lợi ích tensor core; khi launch đã nằm trong graph thì fp16 mới có tác dụng.
+- **Đổi gì (gộp 3 thứ, nên đây không phải thay đổi đơn lẻ):** `autocast(float16)` quanh forward; loss scale tĩnh 128 (nhân loss, chia gradient bằng `_foreach_div_`) thay cho `GradScaler` vì `GradScaler` cần đồng bộ với CPU mỗi step nên không capture được; model và input dùng `channels_last` để T4 dùng tensor core.
+- **Số trước → sau:** train 1,266 → **2,323 img/s (2.83× baseline)**, epoch 4.3 s; loss tail 1.863 (baseline 1.911, ngưỡng 2.198); infer 22,369 img/s, agreement 0.9985.
+- **Giới hạn:** loss scale tĩnh không có kiểm tra tràn số; lần chạy này không có `nan`, nhưng với mô hình hoặc lr khác có thể phải quay lại `GradScaler` (và bỏ graph). Tôi chưa tách riêng đóng góp của từng trong 3 thay đổi; chỉ biết graph một mình cho 1.54× còn thêm fp16 + channels_last cho 2.83×.
+
 ## Lựa chọn export
 
-`python run.py s1 export --tag infer-bs256` → [results/s1.json](../../results/s1.json): X_gpu = 20,068 img/s ở batch 256, p50 = 9.13 ms, p95 = 9.89 ms, T_cold = 0.19 s.
+`python run.py s1 export --tag graph-amp` → [results/s1.json](../../results/s1.json): X_gpu = 22,369 img/s ở batch 256, p50 = 8.35 ms, p95 = 8.87 ms, T_cold = 0.32 s.
 
-Chọn infer-bs256 thay vì amp vì infer throughput cao nhất (20,068 vs 4,027 img/s). Dù amp ❌ không giúp train ở batch 16, nhưng giữ lại amp cho infer-bs256 vì ở batch 256, autocast fp16 + tensor core phát huy hiệu quả: 20,068 img/s = 11.08× so với baseline fp32 batch 16.
+Chọn graph-amp vì đây là tag duy nhất đạt cả hai ngưỡng (infer 12.35× ≥ 3.0×, train 2.83× ≥ 1.8×) với loss và agreement trong ngưỡng. Hai tag trước đó (infer-bs256, 11.08×) đạt infer nhưng train chỉ 1.24×.
 
 ## Nếu chỉ được sửa một thứ
 
