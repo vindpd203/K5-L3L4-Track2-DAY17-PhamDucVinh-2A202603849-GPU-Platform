@@ -1,0 +1,70 @@
+# Section 3 · machine-readable half of the design. Reasoning is in DESIGN.md.
+app:
+  name: "LogiX-VN parcel sorter vision"
+  one_line: "Camera trên 600 băng chuyền phân loại ảnh kiện hàng (ResNet-18 ở S1) để bộ gạt chia kiện về đúng làn trước khi kiện tới cổng gạt"
+load:
+  peak_rps: 2400        # 600 lines x 4 parcels/s at the evening sort shift
+  peak_to_avg: 3        # avg ~800 img/s over 24 h; evening shift 18:00-24:00 is 3x
+  slo_p95_ms: 200
+  assumption_why: "Hiện 6 hub (~6 dây chuyền) chạy 1 máy; scale 100x = 600 dây chuyền. Băng chuyền chạy 2 m/s, camera đặt cách cổng gạt 0.5 m => có 250 ms để ra quyết định, trừ 50 ms cho PLC kích hoạt => SLO p95 200 ms. Tốc độ 4 kiện/s/dây là số giờ cao điểm do vận hành báo; nếu sai (ví dụ 6 kiện/s) thì chỉ tầng ingest phải tăng 1.5x, xem mục 1 DESIGN.md."
+tiers:
+  - name: ingest-preprocess
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 276      # 125 img/s per Python process (JPEG decode + resize ~8 ms) x S(4)=2.21 from S2 scale curve
+    target_util: 0.6
+    replicas_peak: 15         # ceil(2400 / (276 * 0.6)) = ceil(14.49)
+    replicas_min: 5
+    latency_s: 0.02
+    in_flight: 48             # 2400 * 0.02
+    cold_start_s: 8
+    scale_signal: queue_depth
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: classifier-gpu
+    kind: Deployment
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 4000     # S1 amp run at batch 16: 4,027 img/s with p95 3.9 ms (batch 256 gives 20,068 but needs ~107 ms to fill)
+    target_util: 0.5
+    replicas_peak: 2          # ceil(2400 / (4000 * 0.5)) = ceil(1.2)
+    replicas_min: 1
+    latency_s: 0.01           # <= 4 ms batch wait + 3.9 ms p95 compute + transfer
+    in_flight: 24             # 2400 * 0.01
+    cold_start_s: 60          # node already up: image pull of cached layers + CUDA init + model load + warmup
+    scale_signal: queue_depth
+    gpu: {type: nvidia-tesla-t4, per_replica: 1, sharing: dedicated}
+  - name: diverter-writer
+    kind: Deployment
+    bound: io
+    load_share: 1.0
+    per_replica_rps: 800      # asyncio, 64 in flight x ~60 ms PLC/DB round trip (S2 W3 async 7.88x at 8 in flight)
+    target_util: 0.7
+    replicas_peak: 5          # ceil(2400 / (800 * 0.7)) = ceil(4.29)
+    replicas_min: 2
+    latency_s: 0.06
+    in_flight: 144            # 2400 * 0.06
+    cold_start_s: 3
+    scale_signal: concurrency
+    gpu: {type: none, per_replica: 0, sharing: none}
+evidence:
+  from_s1: {X_gpu_img_s: 20068.039483837285, T_cold_s: 0.19020420699962415}
+  from_s2: {queue_policy_p95_wait_s: 2, cpu_policy_p95_wait_s: 152}
+cost:
+  gpu_hour_usd: 0.53            # assumption: on-demand n1 VM + 1x T4 list price
+  gpu_hours_per_day_min: 24     # 1 replica all day
+  gpu_hours_per_day_peak: 48    # 2 replicas all day (upper bound)
+  usd_per_1k_requests: 0.000605 # all tiers $41.84/day over 69.12M images/day, see DESIGN.md section 8
+failure_modes:
+  - what: "Đèn hub hỏng hoặc camera mờ/bẩn làm ảnh lệch phân phối, model vẫn trả nhãn nhưng sai"
+    detect: "Tỉ lệ ảnh có max softmax < 0.6 theo từng dây chuyền (Prometheus); báo động khi > 5% trong 5 phút, so với baseline của chính dây đó"
+    respond: "Dây đó chuyển sang làn kiểm tay (manual lane), gửi ticket bảo trì camera; không ảnh hưởng các dây khác"
+  - what: "Đầu ca tối 18:00 tải tăng 3x trong vài phút, hàng đợi ingest dồn, quyết định tới muộn hơn lúc kiện qua cổng gạt"
+    detect: "queue_depth của ingest và p95 end-to-end > 150 ms; tỉ lệ kiện đi làn mặc định do quá hạn"
+    respond: "KEDA scale theo queue_depth (không theo CPU); cron pre-warm 17:45 nâng replicas_min lên peak; quá hạn 200 ms thì gửi về làn mặc định để kiểm tay thay vì gạt sai"
+  - what: "Node GPU mới có driver/image không khớp (wheel cu13x cần driver >= 580, image không build sm_75) làm pod CrashLoop với 'no kernel image'"
+    detect: "readinessProbe không bao giờ đạt, kube_pod_container_status_restarts tăng, số replica Ready của classifier < 1"
+    respond: "Node pool T4 ghim phiên bản driver; image build sm_75 + PTX; PodDisruptionBudget giữ 1 pod cũ chạy; rollout dừng tự động khi pod mới không Ready"
+  - what: "PLC/DB ghi chậm làm diverter-writer giữ nhiều request, tràn concurrency"
+    detect: "p95 latency của diverter-writer > 100 ms và số request in-flight > 64/pod"
+    respond: "Scale theo concurrency, timeout 120 ms rồi đẩy kiện về làn mặc định; circuit breaker khi PLC lỗi liên tục"

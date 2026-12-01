@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest-preprocess
+  namespace: sorter
+  labels: {app: ingest-preprocess, tier: cpu}
+spec:
+  replicas: 5
+  selector:
+    matchLabels: {app: ingest-preprocess}
+  template:
+    metadata:
+      labels: {app: ingest-preprocess, tier: cpu}
+    spec:
+      containers:
+        - name: ingest
+          image: registry.logix.vn/sorter/ingest:1.4.0
+          # 4 worker processes per pod: S2 scale curve flattens after n=4 (S(4)=2.21, S(8)=2.21)
+          args: ["--processes=4", "--resize=64", "--out-dtype=uint8"]
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
+          env:
+            - {name: STREAM_IN, value: "frames"}
+            - {name: STREAM_OUT, value: "preprocessed"}
+          resources:
+            requests: {cpu: "4", memory: 2Gi}
+            limits: {cpu: "4", memory: 3Gi}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}   # ready once all 4 worker processes are spawned and connected to the stream
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: diverter-writer
+  namespace: sorter
+  labels: {app: diverter-writer, tier: io}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: diverter-writer}
+  template:
+    metadata:
+      labels: {app: diverter-writer, tier: io}
+    spec:
+      containers:
+        - name: writer
+          image: registry.logix.vn/sorter/diverter-writer:2.1.0
+          args: ["--max-in-flight=64", "--plc-timeout-ms=120"]   # asyncio with a semaphore, like run_async in S2
+          ports:
+            - {name: http, containerPort: 8080}
+          resources:
+            requests: {cpu: "1", memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}   # ready once the PLC gateway connection is open
+            periodSeconds: 3

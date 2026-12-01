@@ -1,0 +1,50 @@
+# Scale on queue depth, not CPU: in S2 the CPU policy never scaled (p95 wait 152 s) while queue scaling kept p95 at 2 s.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ingest-preprocess
+  namespace: sorter
+spec:
+  scaleTargetRef: {name: ingest-preprocess}
+  minReplicaCount: 5
+  maxReplicaCount: 20
+  pollingInterval: 5
+  cooldownPeriod: 120            # hold scale-down well past one cold start (8 s) to avoid paying it again
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis.sorter.svc:6379
+        stream: frames
+        consumerGroup: ingest
+        pendingEntriesCount: "165"   # X * rho = 276 * 0.6 images/s one pod should carry
+    - type: cron                     # pre-warm before the 18:00 evening shift
+      metadata:
+        timezone: Asia/Ho_Chi_Minh
+        start: "45 17 * * *"
+        end: "0 0 * * *"
+        desiredReplicas: "15"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: classifier-gpu
+  namespace: sorter
+spec:
+  scaleTargetRef: {name: classifier-gpu}
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  pollingInterval: 5
+  cooldownPeriod: 600            # GPU cold start ~60 s: scale down slowly
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis.sorter.svc:6379
+        stream: preprocessed
+        consumerGroup: classifier
+        pendingEntriesCount: "2000"  # X * rho = 4000 * 0.5
+    - type: cron
+      metadata:
+        timezone: Asia/Ho_Chi_Minh
+        start: "40 17 * * *"         # 5 min earlier than ingest: GPU pod takes ~60 s plus node scale-up
+        end: "0 0 * * *"
+        desiredReplicas: "2"

@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: classifier-gpu
+  namespace: sorter
+  labels: {app: classifier-gpu, tier: gpu}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: classifier-gpu}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}   # never drop below current capacity during a rollout
+  template:
+    metadata:
+      labels: {app: classifier-gpu, tier: gpu}
+    spec:
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-tesla-t4
+      tolerations:
+        - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: classifier-gpu}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: classifier
+          image: registry.logix.vn/sorter/classifier:resnet18-amp-sm75   # built for sm_75 + PTX, torch cu130
+          args: ["--max-batch=16", "--max-batch-wait-ms=4", "--amp=fp16"]
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
+          env:
+            - {name: STREAM_IN, value: "preprocessed"}
+            - {name: STREAM_OUT, value: "decisions"}
+          resources:
+            requests: {cpu: "2", memory: 6Gi, nvidia.com/gpu: 1}
+            limits: {memory: 8Gi, nvidia.com/gpu: 1}
+          startupProbe:                  # allows up to 120 s for CUDA init + model load + warmup
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:                # /ready returns 200 only after weights are loaded and one warmup batch ran on the GPU
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: classifier-gpu
+  namespace: sorter
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: classifier-gpu}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: classifier-gpu
+  namespace: sorter
+spec:
+  selector: {app: classifier-gpu}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+    - {name: metrics, port: 9090, targetPort: metrics}
