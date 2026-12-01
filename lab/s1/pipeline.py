@@ -81,20 +81,39 @@ def infer_loader():
                                        shuffle=False, num_workers=NUM_WORKERS)
 
 
+GRAPH_WARMUP = 3  # eager steps (real batches) before capture: cudnn autotune + optimizer state must exist first
+
+
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
     losses = []
-    amp = device.type == "cuda"  # fp16 autocast uses T4 tensor cores; GradScaler keeps small fp16 grads from underflowing
-    scaler = torch.amp.GradScaler("cuda", enabled=amp)
+    # fp32 on purpose: at batch 16 the step is launch-bound (~14 ms for ~1 ms of math), so AMP's extra cast kernels made it slower
+    # (bench_amp: 1,033 vs 1,158 img/s). One CUDA graph per step replays ~300 kernel launches as a single launch instead.
+    graph = device.type == "cuda"
+    if graph:
+        torch.backends.cudnn.benchmark = True
+    g = static_x = static_y = static_loss = None
     for step, (x, y) in enumerate(loader):
         x, y = x.to(device), y.to(device)
-        with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+        if graph and g is None and step >= GRAPH_WARMUP:
+            static_x, static_y = x.clone(), y.clone()
+            g = torch.cuda.CUDAGraph()
+            torch.cuda.synchronize()
+            opt.zero_grad(set_to_none=True)
+            with torch.cuda.graph(g):  # capture only records kernels, so this batch is trained by the replay below
+                static_loss = F.cross_entropy(model(static_x), static_y)
+                static_loss.backward()
+                opt.step()
+        if g is not None and x.shape == static_x.shape:
+            static_x.copy_(x); static_y.copy_(y)
+            g.replay()
+            losses.append(static_loss.clone())  # stay on GPU: .item() every step forces CPU to wait for the GPU
+        else:
             loss = F.cross_entropy(model(x), y)
-        opt.zero_grad()
-        scaler.scale(loss).backward()
-        scaler.step(opt)
-        scaler.update()
-        losses.append(loss.detach())  # stay on GPU: .item() every step forces CPU to wait for the GPU
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            losses.append(loss.detach())
         if step % 100 == 0:
             print(f"  step {step:4d}  loss {torch.stack(losses[-100:]).mean().item():.3f}")
     return torch.stack(losses).float().cpu().tolist()
