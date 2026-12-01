@@ -1,0 +1,23 @@
+{
+  "python": "3.13.12",
+  "os": "Windows 10",
+  "machine": "AMD64",
+  "cpu_count": 12,
+  "node_hash": "cf1c7a91ba45",
+  "time": 1796137793.493148,
+  "nvidia_smi": {
+    "name": "Quadro P1000",
+    "driver": "582.78",
+    "memory": "4096 MiB",
+    "uuid_hash": "5a3deaa527fb"
+  },
+  "torch": "2.11.0+cpu",
+  "torch_cuda": null,
+  "torch_hip": null,
+  "cuda_available": false,
+  "mps_available": false,
+  "spawn_ok": true,
+  "io_ok": true,
+  "py_ok": true,
+  "suggested_n_workers": 8
+}
