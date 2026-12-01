@@ -5,7 +5,7 @@
 - Họ và tên: Phạm Đức Vinh
 - MSSV: 2A202603849
 - Lớp: K5-L3L4
-- Email: vietwebsite.net@gmail.com
+- Email: 26ai.vinhpd@vinuni.edu.vn
 - Link repo: https://github.com/vindpd203/K5-L3L4-Track2-DAY17-PhamDucVinh-2A202603849-GPU-Platform
 - Ngày học Day17: 2026-12-01
 - Môi trường S1: Google Colab (Tesla T4, 15 GB VRAM); S2: laptop Windows 10, AMD64, 12 lõi CPU, Quadro P1000 (không dùng GPU cho S2)
@@ -153,8 +153,7 @@ Phần TA chấm bao gồm: chất lượng giải thích trong STACK.md, OPTIMI
 - **Train speed-up S1:** chỉ 1.41×. Cần tối ưu thêm (thay data loader, pre-fetch, hoặc tìm cách tăng batch mà không vi phạm loss guard) và chạy lại trên Colab.
 
 ### Công cụ AI đã sử dụng
-
-- **Claude (Sonnet 4.6, Opus 4.6):** dùng để tham khảo viết OPTIMISE.md, STACK.md, predictions.yaml, FINDINGS.md, design.yaml, DESIGN.md, manifests, và báo cáo này.
+- **Claude** 
 - **Mục đích:** tạo bản nháp để tham khảo cấu trúc và nội dung, sau đó kiểm tra và chỉnh sửa cho phù hợp.
 - **Tự kiểm chứng:** tất cả số liệu trong báo cáo đều lấy từ file kết quả đo thực tế (`results/`), không bịa. Các giả định chưa đo (giá GPU, decode time, cold start) được ghi rõ trong DESIGN.md.
 
