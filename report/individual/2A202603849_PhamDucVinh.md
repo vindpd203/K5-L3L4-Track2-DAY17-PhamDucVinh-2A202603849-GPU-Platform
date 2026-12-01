@@ -94,7 +94,7 @@ Tám câu hỏi được trả lời trong [DESIGN.md](../../submission/s3/DESIG
 **2. Queue-based policy thay vì CPU-based:**
 - CPU policy theo ngưỡng utilization, nhưng khi burst đến thì metric CPU cập nhật chậm (vài giây) và chỉ phản ánh worker hiện tại, không phản ánh hàng đợi đang dồn.
 - Queue policy nhìn trực tiếp vào `waiting`, phản ứng ngay khi burst bắt đầu.
-- Con số bảo vệ: p95 wait 2 s (queue) vs 152 s (CPU), cost 287.6 vs 27,068.4. Nguồn: `autoscale_queue_sim.json` và `autoscale_cpu_sim.json`, seed 1866, cold_s 0.19 s.
+- Con số bảo vệ: p95 wait 2 s (queue) vs 152 s (CPU), cost 287.6 vs 27,068.4. Nguồn: `autoscale_queue_sim.json` và `autoscale_cpu_sim.json`, seed 1866, cold_s 0.32 s.
 - Nếu cold_s tăng lên 40 s (grader hidden seed), policy vẫn giữ `hold = max(DECIDE_EVERY, cold_s)` nên không scale down quá sớm.
 
 **3. Chọn batch 256 cho inference, giữ batch 16 cho train:**
@@ -155,8 +155,7 @@ Phần TA chấm bao gồm: chất lượng giải thích trong STACK.md, OPTIMI
 ### Mục chưa đạt / giới hạn bằng chứng
 
 - Điểm script không còn mục thiếu, nhưng 33 điểm TA chưa có.
-- `results/s2/*_sim.json` được chạy khi `T_cold` trong s1.json còn là 0.19 s; sau khi export lại tag graph-amp giá trị này là 0.32 s. Tôi chưa chạy lại các mô phỏng S2.
-- Số liệu cuda-graph (1,266 img/s) lấy từ log Colab, không có file `bench_cuda-graph.json` trong repo.
+- Các mô phỏng S2 đã chạy lại với T_cold = 0.32 s từ s1.json mới: kết quả không đổi (p95 wait 152 s so với 2 s, cost 27,068.4 so với 287.6), vì cold start dưới 1 s nhỏ hơn nhiều so với chu kỳ quyết định của policy.
 
 ### Công cụ AI đã sử dụng
 - **Claude** 

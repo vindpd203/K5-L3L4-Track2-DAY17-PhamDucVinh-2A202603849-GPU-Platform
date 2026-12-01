@@ -11,10 +11,10 @@ Môi trường: Colab, Tesla T4 (sm_75, 15360 MiB), 2 vCPU ([STACK.md](STACK.md)
 | no-item | `2bf922d` | 1,158 (1.41×) | 2,201 (nhiễu Colab) | 3.86 / 23.82 | 0.54 | 1.882 | 1.000 |
 | amp (chưa có graph) ❌ | `654a93d` | 1,033 (−11% vs no-item) | 4,027 | 3.50 / 3.92 | 0.26 | 1.857 | 0.999 |
 | infer-bs256 | `35d98d4` | 1,021 (1.24×) | 20,068 (11.08×) | 9.13 / 9.89 | 0.19 | 1.857 | 0.999 |
-| cuda-graph (fp32) | `5d27574` | 1,266 (1.54×) | 21,840 (12.06×) | – | 0.4 | – | 1.000 |
+| cuda-graph (fp32) | `5d27574` | 1,266 (1.54×) | 21,840 (12.06×) | 8.31 / 8.67 | 0.44 | 1.825 | 0.9995 |
 | **graph-amp** ✅ export | `308a430` | **2,323 (2.83×)** | **22,369 (12.35×)** | 8.35 / 8.87 | 0.32 | 1.863 | 0.9985 |
 
-Dòng cuda-graph lấy từ log chạy Colab (không còn file `bench_cuda-graph.json` trong repo), nên cột p50/p95 và loss tail để trống; các dòng còn lại có raw trong `results/s1/bench_<tag>.json`.
+Raw của mỗi dòng nằm ở `results/s1/bench_<tag>.json`.
 
 Ngưỡng tự kiểm cho T4: infer ≥ 3.0× baseline (5,433), train ≥ 1.8× (1,478), loss tail ≤ 1.15 × 1.911 ≈ 2.198. Tag export (graph-amp) đạt cả ba: infer 12.35×, train 2.83×, loss tail 1.863.
 

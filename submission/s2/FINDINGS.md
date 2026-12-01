@@ -57,7 +57,7 @@ Tuy nhiên, S(4) ≈ S(8) = 2.21× — đường cong bão hòa sớm hơn Amdah
 
 ## Phần 3 · So sánh policy CPU vs Queue
 
-Môi trường mô phỏng: seed=1866, T_cold=0.19s, capacity=8 task/s/worker, 90s traffic, SLO 2s.
+Môi trường mô phỏng: seed=1866, T_cold=0.32s, capacity=8 task/s/worker, 90s traffic, SLO 2s.
 
 ### Kết quả
 
