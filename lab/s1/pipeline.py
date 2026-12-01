@@ -82,37 +82,46 @@ def infer_loader():
 
 
 GRAPH_WARMUP = 3  # eager steps (real batches) before capture: cudnn autotune + optimizer state must exist first
+LOSS_SCALE = 128.0  # static fp16 loss scale: GradScaler syncs with the CPU every step, which a CUDA graph cannot capture
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
     losses = []
-    # fp32 on purpose: at batch 16 the step is launch-bound (~14 ms for ~1 ms of math), so AMP's extra cast kernels made it slower
-    # (bench_amp: 1,033 vs 1,158 img/s). One CUDA graph per step replays ~300 kernel launches as a single launch instead.
-    graph = device.type == "cuda"
-    if graph:
+    cuda = device.type == "cuda"
+    # Batch 16 is launch-bound (~14 ms/step for ~1 ms of math), so plain AMP was slower (bench_amp 1,033 vs 1,158 img/s).
+    # Replaying the whole step as one CUDA graph removes the launch cost; only then do fp16 tensor cores + channels_last pay off.
+    if cuda:
         torch.backends.cudnn.benchmark = True
+        model.to(memory_format=torch.channels_last)
+
+    def step_fn(x, y):
+        with torch.autocast(device.type, dtype=torch.float16, enabled=cuda, cache_enabled=False):
+            loss = F.cross_entropy(model(x), y)
+        (loss * LOSS_SCALE).backward()
+        torch._foreach_div_([p.grad for p in model.parameters()], LOSS_SCALE)
+        opt.step()
+        return loss
+
     g = static_x = static_y = static_loss = None
     for step, (x, y) in enumerate(loader):
         x, y = x.to(device), y.to(device)
-        if graph and g is None and step >= GRAPH_WARMUP:
+        if cuda:
+            x = x.contiguous(memory_format=torch.channels_last)
+        if cuda and g is None and step >= GRAPH_WARMUP:
             static_x, static_y = x.clone(), y.clone()
             g = torch.cuda.CUDAGraph()
             torch.cuda.synchronize()
             opt.zero_grad(set_to_none=True)
             with torch.cuda.graph(g):  # capture only records kernels, so this batch is trained by the replay below
-                static_loss = F.cross_entropy(model(static_x), static_y)
-                static_loss.backward()
-                opt.step()
+                static_loss = step_fn(static_x, static_y)
         if g is not None and x.shape == static_x.shape:
             static_x.copy_(x); static_y.copy_(y)
             g.replay()
             losses.append(static_loss.clone())  # stay on GPU: .item() every step forces CPU to wait for the GPU
         else:
-            loss = F.cross_entropy(model(x), y)
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            opt.step()
+            loss = step_fn(x, y)
             losses.append(loss.detach())
             del loss  # a live loss keeps its autograd graph, whose nodes hold the default stream and break the capture
         if step % 100 == 0:
